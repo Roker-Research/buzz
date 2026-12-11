@@ -1592,20 +1592,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "buzz-feature-flags"
-version = "0.1.0"
-dependencies = [
- "buzz-core",
- "http",
- "launchdarkly-server-sdk",
- "metrics",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "buzz-git-gate"
 version = "0.1.0"
 dependencies = [
@@ -1813,7 +1799,6 @@ dependencies = [
  "buzz-datastore-tracing",
  "buzz-db",
  "buzz-deletion",
- "buzz-feature-flags",
  "buzz-git-gate",
  "buzz-media",
  "buzz-pubsub",
@@ -1833,6 +1818,7 @@ dependencies = [
  "http-body-util",
  "infer",
  "jsonwebtoken",
+ "launchdarkly-server-sdk",
  "lru 0.16.4",
  "metrics",
  "metrics-exporter-prometheus",
