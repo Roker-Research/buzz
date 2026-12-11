@@ -74,4 +74,25 @@ pub trait ActionSink: Send + Sync {
         author_pubkey: &str,
         reply_to: Option<&str>,
     ) -> Pin<Box<dyn Future<Output = Result<String, ActionSinkError>> + Send + '_>>;
+
+    /// Post a message directly into a validated canonical `thread_root`
+    /// (used for scheduled task continuations; rejects non-root targets).
+    fn send_message_to_thread_root(
+        &self,
+        community_id: CommunityId,
+        channel_id: &str,
+        text: &str,
+        authored_text: &str,
+        author_pubkey: &str,
+        thread_root: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<String, ActionSinkError>> + Send + '_>> {
+        self.send_message(
+            community_id,
+            channel_id,
+            text,
+            authored_text,
+            author_pubkey,
+            Some(thread_root),
+        )
+    }
 }

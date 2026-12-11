@@ -105,6 +105,10 @@ pub enum ActionDef {
         /// carry a triggering event to reply to.
         #[serde(default)]
         reply_in_thread: bool,
+        /// Literal canonical root event ID for explicit threaded destinations
+        /// (including scheduled task continuations).
+        #[serde(default)]
+        thread_root: Option<String>,
     },
     /// Send a direct message to a user.
     SendDm {
@@ -237,6 +241,31 @@ impl WorkflowDef {
                          schedule and webhook triggers have no message to reply to",
                         step.id
                     )));
+                }
+            }
+        }
+
+        for step in &self.steps {
+            if let ActionDef::SendMessage {
+                reply_in_thread,
+                thread_root: Some(root),
+                ..
+            } = &step.action
+            {
+                if *reply_in_thread {
+                    return Err(WorkflowError::InvalidDefinition(format!(
+                        "step '{}': cannot specify both reply_in_thread and thread_root",
+                        step.id
+                    )));
+                }
+                if root.len() != 64
+                    || !root
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                {
+                    return Err(WorkflowError::InvalidDefinition(
+                        "thread_root must be a lowercase 64-character event ID".into(),
+                    ));
                 }
             }
         }
@@ -532,6 +561,22 @@ mod tests {
             parse_yaml(&yaml)
                 .unwrap_or_else(|e| panic!("reply_in_thread should be valid on {on}: {e}"));
         }
+    }
+
+    #[test]
+    fn scheduled_root_is_literal_validated_and_cannot_mix_reply_modes() {
+        let root = "a".repeat(64);
+        let yaml = format!("name: Continue\ntrigger:\n  on: schedule\n  cron: '0 0 9 20 10 * 2026'\nsteps:\n  - id: wake\n    action: send_message\n    text: Continue\n    thread_root: {root}\n");
+        let (def, _) = parse_yaml(&yaml).unwrap();
+        assert!(
+            matches!(&def.steps[0].action, ActionDef::SendMessage { thread_root: Some(value), .. } if value == &root)
+        );
+        assert!(parse_yaml(&yaml.replace(&root, "not-a-root")).is_err());
+        assert!(parse_yaml(&(yaml + "    reply_in_thread: true\n")).is_err());
+        let mixed_msg = format!(
+            "name: Mixed\ntrigger:\n  on: message_posted\nsteps:\n  - id: wake\n    action: send_message\n    text: Hi\n    reply_in_thread: true\n    thread_root: {root}\n"
+        );
+        assert!(parse_yaml(&mixed_msg).is_err());
     }
 
     #[test]

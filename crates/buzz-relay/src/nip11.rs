@@ -262,6 +262,8 @@ impl RelayInfo {
             // without it ignores the tag beside `visibility`, so a client
             // checks this before opening a channel as unlisted.
             "buzz-unlisted-channels".to_string(),
+            // Scheduled workflow send_message steps accept explicit canonical `thread_root`.
+            "buzz-workflow-thread-root-v1".to_string(),
         ];
         let gif = gif_provider.map(|provider| {
             supported_extensions.push("buzz-gif".to_string());

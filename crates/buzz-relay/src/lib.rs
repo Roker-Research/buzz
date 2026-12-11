@@ -5,12 +5,15 @@
 /// Stdout access log: reads, auth attempts, and connection lifecycle.
 pub(crate) mod access;
 mod admission;
+/// Operator-controlled private agent communication policy.
+pub mod agent_communication;
 mod build_info;
 mod community_active;
 mod fenced_cache;
 mod host_cache;
 mod invite_preview;
 mod rejection;
+mod workflow_thread;
 
 /// Shared NIP-FI assertion evaluation, denial rendering, and key pairing.
 pub(crate) mod nip_fi_core;

@@ -190,6 +190,11 @@ pub struct RelayActionSink {
     state: Weak<AppState>,
 }
 
+enum WorkflowReplyTarget {
+    ReplyTo(String),
+    CanonicalThreadRoot(String),
+}
+
 impl RelayActionSink {
     /// Create a new `RelayActionSink` from the shared application state.
     pub fn new(state: &Arc<AppState>) -> Self {
@@ -197,23 +202,20 @@ impl RelayActionSink {
             state: Arc::downgrade(state),
         }
     }
-}
 
-impl ActionSink for RelayActionSink {
-    fn send_message(
+    fn send_message_inner(
         &self,
         community_id: CommunityId,
         channel_id: &str,
         text: &str,
         authored_text: &str,
         author_pubkey: &str,
-        reply_to: Option<&str>,
+        target: Option<WorkflowReplyTarget>,
     ) -> Pin<Box<dyn Future<Output = Result<String, ActionSinkError>> + Send + '_>> {
         let channel_id = channel_id.to_owned();
         let text = text.to_owned();
         let authored_text = authored_text.to_owned();
         let author_pubkey = author_pubkey.to_owned();
-        let reply_to = reply_to.map(str::to_owned);
 
         Box::pin(async move {
             // 0. Upgrade weak reference — fails only during shutdown.
@@ -327,8 +329,9 @@ impl ActionSink for RelayActionSink {
             // Resolve thread ancestry when this is a threaded reply, so the
             // built event carries NIP-10 `root`/`reply` e-tags and persists real
             // thread metadata (matching the ingest path) instead of top-level.
-            let reply_ancestry = match reply_to.as_deref() {
-                Some(parent_hex) => Some(
+            let mut explicit_root: Option<crate::workflow_thread::Root> = None;
+            let reply_ancestry = match target.as_ref() {
+                Some(WorkflowReplyTarget::ReplyTo(parent_hex)) => Some(
                     crate::handlers::ingest::resolve_relay_reply_thread_meta(
                         tenant.community(),
                         parent_hex,
@@ -339,6 +342,22 @@ impl ActionSink for RelayActionSink {
                     .await
                     .map_err(ActionSinkError::InvalidInput)?,
                 ),
+                Some(WorkflowReplyTarget::CanonicalThreadRoot(root_hex)) => {
+                    let root = crate::workflow_thread::resolve(
+                        tenant.community(),
+                        root_hex,
+                        channel_uuid,
+                        &state,
+                    )
+                    .await
+                    .map_err(ActionSinkError::InvalidInput)?;
+                    tags.push(
+                        Tag::parse(["e", root_hex.as_str(), "", "reply"])
+                            .map_err(|e| ActionSinkError::EventBuild(format!("thread tag: {e}")))?,
+                    );
+                    explicit_root = Some(root);
+                    None
+                }
                 None => None,
             };
 
@@ -430,9 +449,20 @@ impl ActionSink for RelayActionSink {
             let thread_meta_owned = reply_ancestry.map(|ancestry| {
                 ancestry.into_thread_meta(event_id_bytes.clone(), event_created_at, channel_uuid)
             });
-            let thread_meta = Some(match &thread_meta_owned {
-                Some(owned) => owned.as_params(),
-                None => buzz_db::event::ThreadMetadataParams {
+            let thread_meta = Some(match (&thread_meta_owned, &explicit_root) {
+                (Some(owned), _) => owned.as_params(),
+                (None, Some(root)) => buzz_db::event::ThreadMetadataParams {
+                    event_id: &event_id_bytes,
+                    event_created_at,
+                    channel_id: channel_uuid,
+                    parent_event_id: Some(root.id.as_slice()),
+                    parent_event_created_at: Some(root.created_at),
+                    root_event_id: Some(root.id.as_slice()),
+                    root_event_created_at: Some(root.created_at),
+                    depth: 1,
+                    broadcast: false,
+                },
+                (None, None) => buzz_db::event::ThreadMetadataParams {
                     event_id: &event_id_bytes,
                     event_created_at,
                     channel_id: channel_uuid,
@@ -474,18 +504,64 @@ impl ActionSink for RelayActionSink {
                 // counts without refetching the head window, exactly as the
                 // ingest path does after a reply insert. Fan-out-only and
                 // best-effort; skipped for top-level (non-reply) messages.
-                if let Some(owned) = &thread_meta_owned {
+                let summary_root_id = thread_meta_owned
+                    .as_ref()
+                    .map(|owned| owned.root_event_id.clone())
+                    .or_else(|| explicit_root.as_ref().map(|root| root.id.clone()));
+                if let Some(root_id) = summary_root_id {
                     crate::handlers::side_effects::emit_live_thread_summary(
                         &tenant,
                         &state,
                         channel_uuid,
-                        owned.root_event_id.clone(),
+                        root_id,
                     );
                 }
             }
 
             Ok(event_id_hex)
         })
+    }
+}
+
+impl ActionSink for RelayActionSink {
+    fn send_message(
+        &self,
+        community_id: CommunityId,
+        channel_id: &str,
+        text: &str,
+        authored_text: &str,
+        author_pubkey: &str,
+        reply_to: Option<&str>,
+    ) -> Pin<Box<dyn Future<Output = Result<String, ActionSinkError>> + Send + '_>> {
+        self.send_message_inner(
+            community_id,
+            channel_id,
+            text,
+            authored_text,
+            author_pubkey,
+            reply_to.map(|id| WorkflowReplyTarget::ReplyTo(id.to_owned())),
+        )
+    }
+
+    fn send_message_to_thread_root(
+        &self,
+        community_id: CommunityId,
+        channel_id: &str,
+        text: &str,
+        authored_text: &str,
+        author_pubkey: &str,
+        thread_root: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<String, ActionSinkError>> + Send + '_>> {
+        self.send_message_inner(
+            community_id,
+            channel_id,
+            text,
+            authored_text,
+            author_pubkey,
+            Some(WorkflowReplyTarget::CanonicalThreadRoot(
+                thread_root.to_owned(),
+            )),
+        )
     }
 }
 
